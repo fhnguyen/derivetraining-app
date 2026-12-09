@@ -24,7 +24,7 @@
 
 // Shown at the bottom of the Account tab, so it's easy to check which
 // version of this file a phone is running. Bump it with every change.
-const TD_BUILD = '29';
+const TD_BUILD = '30';
 
 let chatOn = false;   // td-chat.js switches this on via TD_TABS.enableChat()
 
@@ -768,6 +768,11 @@ function injectMarkup() {
             '</div></div>' +
           '<div id="acc-paces-tbl"></div>' +
         '</div>' +
+        '<div class="acc-card" id="acc-bike" hidden>' +
+          '<div class="acc-row pz-hd"><div><div class="acc-row-lbl">Your bike zones</div>' +
+            '<div class="acc-row-desc">Set by your coach from your FTP</div></div></div>' +
+          '<div id="acc-bike-tbl"></div>' +
+        '</div>' +
         '<button class="acc-out" type="button" onclick="doLogout()">Sign Out</button>' +
         '<div class="acc-foot">Trainderive &middot; By Frank Nguyen &middot; Build ' + TD_BUILD + '</div>' +
       '</div>' +
@@ -923,6 +928,7 @@ function renderAccount() {
   set('acc-av',    (u.name || '?').charAt(0).toUpperCase());
   if (typeof applyTextScale === 'function') applyTextScale();
   renderAccountPaces();
+  renderAccountBike();
 }
 
 /* ───────────────────────────────────────────────────────────────
@@ -2716,14 +2722,99 @@ function pzResolve(inner, p, unit) {
   return { ok: true, text: pzShow({ fast: pzConvert(r.fast, p.unit, out), slow: pzConvert(r.slow, p.unit, out) }, out), what: words.join(' to ') };
 }
 
+/* ───────────────────────────────────────────────────────────────
+   BIKE: % OF FTP → WATTS
+   The coach sets each athlete's FTP (watts) on their profile. In a
+   section whose title says it's a bike session (Bike, Ride, Cycling,
+   Zwift, Spin, Trainer, BikeErg, Echo/Assault/Air bike, FTP, Watts),
+   the same tags the runners use turn into watts instead:
+     &73%&  &35-45%&  → % of FTP          &z2& … &z7&  → bike zones
+     &ftp&            → FTP itself        &sweetspot&  → 88–94%
+   Anywhere else, a "b" in front forces bike: &b73%&, &bz2&, &bftp&.
+   Zones are Coggan's power zones, the usual ones in TrainingPeaks.
+   ─────────────────────────────────────────────────────────────── */
+const BK_SECTION = /\b(bikes?|biking|bikeerg|ride|rides|riding|cycl\w*|zwift|spin|trainer|ftp|watts?)\b|(echo|assault|air)\s*bike/i;
+const BK_ZONES = [            // [label, lowest %, highest %] of FTP
+  ['Z1 · Active recovery', 0, 55],
+  ['Z2 · Endurance', 56, 75],
+  ['Z3 · Tempo', 76, 90],
+  ['Z4 · Threshold', 91, 105],
+  ['Z5 · VO2 max', 106, 120],
+  ['Z6 · Anaerobic', 121, 150],
+  ['Z7 · Neuromuscular', 151, null],
+];
+const BK_NAMED = {            // words that mean a zone on the bike
+  recovery: 1, rec: 1, easy: 2, endurance: 2, aerobic: 2, tempo: 3,
+  vo2: 5, vo2max: 5, anaerobic: 6, sprint: 7,
+};
+function bkParse(v) {
+  const n = parseInt(String(v == null ? '' : v).replace(/[^\d]/g, ''), 10);
+  return n >= 50 && n <= 2000 ? n : null;
+}
+const bkW = (ftp, pct) => Math.round(ftp * pct / 100);
+function bkRange(ftp, lo, hi) {
+  if (!lo) return 'up to ' + bkW(ftp, hi) + ' W';
+  if (hi == null) return 'over ' + bkW(ftp, lo - 1) + ' W';
+  const a = bkW(ftp, lo), b = bkW(ftp, hi);
+  return (a === b ? a : a + '–' + b) + ' W';
+}
+// The inside of one tag → { ok, text }, or null when it isn't a bike tag
+// (so the run pace rules get their turn).
+function bkResolve(inner, ftp, bikeSection) {
+  let s = String(inner).trim().toLowerCase();
+  const forced = /^(b|bike)\s*(?=\d|z\d|zone|ftp|sweet|ss\b)/.exec(s);
+  if (forced) s = s.slice(forced[0].length).trim();
+  else if (!bikeSection) return null;
+  let lo, hi, words;
+  const pm = s.match(/^(\d{1,3}(?:\.\d+)?)\s*%?\s*(?:-|–|to|\.\.)\s*(\d{1,3}(?:\.\d+)?)\s*%$|^(\d{1,3}(?:\.\d+)?)\s*%$/);
+  const zm = s.replace(/\s+/g, '').match(/^(?:z|zone)([1-7])$/);
+  const named = BK_NAMED[s.replace(/[\s_-]+/g, '').replace(/pace$|power$/, '')];
+  if (pm) {
+    const a = parseFloat(pm[1] || pm[3]), b = parseFloat(pm[2] || pm[3]);
+    lo = Math.min(a, b); hi = Math.max(a, b);
+    if (lo < 1 || hi > 400) return null;
+    words = (lo === hi ? lo : lo + '–' + hi) + '% of FTP';
+  } else if (zm || named) {
+    const z = BK_ZONES[(zm ? +zm[1] : named) - 1];
+    lo = z[1]; hi = z[2];
+    words = 'zone ' + (zm ? zm[1] : named) + ' (bike)';
+  } else if (/^(ftp|threshold|thr)$/.test(s)) {
+    lo = hi = 100; words = 'FTP';
+  } else if (/^(sweet\s*spot|ss)$/.test(s)) {
+    lo = 88; hi = 94; words = 'sweet spot (88–94% of FTP)';
+  } else {
+    return null;
+  }
+  if (!ftp) return { ok: false, text: words, bike: true };
+  return { ok: true, text: bkRange(ftp, lo, hi), what: words, bike: true };
+}
+function bkTable(ftp) {
+  const f = bkParse(ftp);
+  if (!f) return '';
+  return '<div class="pz-tbl"><div class="pz-row pz-thr"><span class="pz-k">FTP</span><span class="pz-v">' + f + ' W</span></div>' +
+    BK_ZONES.map(z => '<div class="pz-row"><span class="pz-k">' + z[0] + '</span><span class="pz-v">' +
+      bkRange(f, z[1], z[2]).replace(/^up to /, '≤ ').replace(/^over /, '> ') + '</span></div>').join('') + '</div>';
+}
+function renderAccountBike() {
+  const box = document.getElementById('acc-bike');
+  if (!box) return;
+  const f = S.user ? bkParse(S.user.bikeFtp) : null;
+  box.hidden = !f;
+  if (f) document.getElementById('acc-bike-tbl').innerHTML = bkTable(f);
+}
+
 // Raw programming text → the same text with each tag swapped for a marked
 // pace (\u0001 pace, \u0003 words when no pace is set, \u0004 not a tag
 // we know), closed by \u0002. The marks survive escaping and are turned into
 // styled spans by pzHTML once the text has been made into HTML.
 function pzText(raw, user) {
+  const s = String(raw == null ? '' : raw);
   const p = user ? pzParse(user.runPace) : null;
-  return String(raw == null ? '' : raw).replace(PZ_TAG, (m, inner) => {
-    const r = pzResolve(inner, p, p && pzUnit(user, p));
+  const ftp = user ? bkParse(user.bikeFtp) : null;
+  // A bike section: its title (the first line) says so.
+  const bike = BK_SECTION.test(s.trim().split('\n')[0] || '');
+  return s.replace(PZ_TAG, (m, inner) => {
+    const r = bkResolve(inner, ftp, bike) || pzResolve(inner, p, p && pzUnit(user, p));
     if (!r) return '\u0004' + m + '\u0002';
     return (r.ok ? '\u0001' : '\u0003') + r.text + '\u0002';
   });
@@ -2732,7 +2823,7 @@ function pzHTML(html, coach) {
   return String(html)
     .replace(/\u0001([^\u0002]*)\u0002/g, '<span class="pz">$1</span>')
     .replace(/\u0003([^\u0002]*)\u0002/g, coach
-      ? '<span class="pz pz-none" title="No threshold pace set for this athlete">$1</span>'
+      ? '<span class="pz pz-none" title="No run pace or bike FTP set for this athlete">$1</span>'
       : '<span class="pz pz-none">$1</span>')
     .replace(/\u0004([^\u0002]*)\u0002/g, coach ? '<span class="pz-bad" title="Not a pace tag the app knows">$1</span>' : '$1');
 }
@@ -2781,7 +2872,8 @@ document.addEventListener('click', async e => {
     if (error) console.warn('Pace unit kept on this phone only:', error.message);
   }
 });
-window.TD_PACE = { parse: pzParse, normalize: pzNormalize, resolve: pzResolve, text: pzText, html: pzHTML, plain: pzPlain, table: pzTable, unitOf: pzUnit };
+window.TD_PACE = { parse: pzParse, normalize: pzNormalize, resolve: pzResolve, text: pzText, html: pzHTML, plain: pzPlain, table: pzTable, unitOf: pzUnit,
+                   ftp: bkParse, bikeTable: bkTable, bike: bkResolve };
 
 // For testing in the console.
 window.TD_TIMER = { buildPhases, locate, fmt, state: () => TM };
