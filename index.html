@@ -1022,6 +1022,12 @@ mark { background:rgba(220,142,9,.3); color:inherit; border-radius:2px; padding:
           <select id="m-pace-unit" onchange="previewRunPace()"><option value="">Same as the pace above</option><option value="km">Kilometre (/km)</option><option value="mi">Mile (/mi)</option></select></div>
         <div id="m-run-pace-prev"></div>
       </div>
+      <div class="fld">
+        <label>Bike FTP <span style="font-weight:400;opacity:.6">(watts, optional)</span></label>
+        <input type="text" id="m-bike-ftp" inputmode="numeric" placeholder="e.g. 250" autocomplete="off" oninput="previewBikeFtp()">
+        <div class="form-hint">In a section titled Bike, Ride, Cycling, Zwift, Spin or Trainer, tags like &amp;73%&amp;, &amp;35-45%&amp; or &amp;z2&amp; turn into watts for this athlete. Anywhere else, add a b: &amp;b73%&amp;.</div>
+        <div id="m-bike-ftp-prev"></div>
+      </div>
       <details class="adv-sheet" id="m-adv">
       <summary>Advanced sheet settings</summary>
       <div class="fld">
@@ -1171,6 +1177,7 @@ function toAppUser(p) {
     lastSynced:    p.last_synced ? new Date(p.last_synced).getTime() : null,
     runPace:       p.run_pace || '',
     paceUnit:      p.pace_unit || '',
+    bikeFtp:       p.bike_ftp || null,
     archivedAt:    p.archived_at || null,
   };
 }
@@ -1521,8 +1528,9 @@ let editingUserId = null;
 function openAddUser() {
   editingUserId = null;
   document.getElementById('m-user-title').textContent = 'Add User';
-  ['m-name','m-email','m-sheet-url','m-sheet-gid','m-script-url','m-script-secret','m-run-pace','m-pace-unit'].forEach(id => document.getElementById(id).value = '');
+  ['m-name','m-email','m-sheet-url','m-sheet-gid','m-script-url','m-script-secret','m-run-pace','m-pace-unit','m-bike-ftp'].forEach(id => document.getElementById(id).value = '');
   previewRunPace();
+  previewBikeFtp();
   document.getElementById('m-created-at').value = isoToday();  // new athletes default to today
   document.getElementById('m-role').value = 'athlete';
   document.getElementById('m-user-err').textContent = '';
@@ -1547,7 +1555,9 @@ function openEditUser(id) {
   document.getElementById('m-created-at').value    = u.createdAt    || '2024-01-01';
   document.getElementById('m-run-pace').value      = u.runPace      || '';
   document.getElementById('m-pace-unit').value     = u.paceUnit     || '';
+  document.getElementById('m-bike-ftp').value      = u.bikeFtp      || '';
   previewRunPace();
+  previewBikeFtp();
   // Populate tab names field
   const tabNamesArr = u.sheetTabNames || [];
   document.getElementById('m-sheet-gid').value = tabNamesArr.join(', ');
@@ -1564,6 +1574,15 @@ function previewRunPace() {
   if (!v || !window.TD_PACE) { el.innerHTML = ''; return; }
   el.innerHTML = TD_PACE.parse(v) ? TD_PACE.table(v, document.getElementById('m-pace-unit').value)
     : '<div class="form-hint" style="color:var(--magenta)">Type it like 4:28 or 4:25-4:30</div>';
+}
+
+// The watts this athlete will get, under the Bike FTP box.
+function previewBikeFtp() {
+  const el = document.getElementById('m-bike-ftp-prev'); if (!el) return;
+  const v = document.getElementById('m-bike-ftp').value.trim();
+  if (!v || !window.TD_PACE || !TD_PACE.bikeTable) { el.innerHTML = ''; return; }
+  el.innerHTML = TD_PACE.ftp(v) ? TD_PACE.bikeTable(v)
+    : '<div class="form-hint" style="color:var(--magenta)">Type it in watts, like 250</div>';
 }
 
 function previewSheetId() {
@@ -1599,6 +1618,9 @@ async function saveUser() {
   const runRaw  = document.getElementById('m-run-pace').value.trim();
   const runPace = runRaw && window.TD_PACE ? TD_PACE.normalize(runRaw) : null;
   if (runRaw && !runPace) { errEl.textContent = 'Could not read the run pace. Type it like 4:28 or 4:25-4:30 (add /mi for miles).'; return; }
+  const ftpRaw  = document.getElementById('m-bike-ftp').value.trim();
+  const bikeFtp = ftpRaw && window.TD_PACE && TD_PACE.ftp ? TD_PACE.ftp(ftpRaw) : null;
+  if (ftpRaw && !bikeFtp) { errEl.textContent = 'Could not read the bike FTP. Type it in watts, like 250.'; return; }
 
   if (!name)  { errEl.textContent = 'Name is required.'; return; }
   if (!email) { errEl.textContent = 'Email is required.'; return; }
@@ -1619,6 +1641,8 @@ async function saveUser() {
   const paceUnit = document.getElementById('m-pace-unit').value || null;
   const unitBefore = editingUserId ? ((PROFILES.find(u => u.id === editingUserId) || {}).paceUnit || null) : null;
   if (paceUnit !== unitBefore) fields.pace_unit = paceUnit;
+  const ftpBefore = editingUserId ? ((PROFILES.find(u => u.id === editingUserId) || {}).bikeFtp || null) : null;
+  if (bikeFtp !== ftpBefore) fields.bike_ftp = bikeFtp;
 
   const btn = document.querySelector('#m-user .btn-confirm');
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
@@ -1633,7 +1657,7 @@ async function saveUser() {
       fields.email = email;
     }
     const { error } = await SB.from('profiles').update(fields).eq('id', editingUserId);
-    if (error) { errEl.textContent = /run_pace|pace_unit/.test(error.message) ? 'Add the run pace columns in Supabase first (pace-setup.sql).' : error.message; if (btn) { btn.disabled=false; btn.textContent='Save User'; } return; }
+    if (error) { errEl.textContent = /run_pace|pace_unit/.test(error.message) ? 'Add the run pace columns in Supabase first (pace-setup.sql).' : /bike_ftp/.test(error.message) ? 'Add the bike FTP column in Supabase first (bike-setup.sql).' : error.message; if (btn) { btn.disabled=false; btn.textContent='Save User'; } return; }
   } else {
     // New athlete: create the account and email them an invite to set a password.
     const r = await fnCall('manage-users', { action: 'invite', email, name, role });
@@ -3668,7 +3692,7 @@ if ('serviceWorker' in navigator) {
 
   <!-- Add-ons: bottom bars, timer, athlete list (athlete-tabs.js), then teams + chat (td-chat.js).
        Bump the ?v= number whenever a file changes so phones fetch the new copy. -->
-  <script src="athlete-tabs.js?v=29"></script>
+  <script src="athlete-tabs.js?v=30"></script>
   <script src="td-media.js?v=6"></script>
   <script src="td-announce.js?v=1"></script>
   <script src="td-chat.js?v=3"></script>
