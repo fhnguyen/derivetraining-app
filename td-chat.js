@@ -15,6 +15,17 @@
    • A DM with the coach, plus a chat for each team they're on.
    Messages arrive live; unread counts show on the tabs.
 
+   Reactions and replies (needs chat-reactions-setup.sql too)
+   • Tap a message: ❤️ or 😂 it, Reply, or Delete. One reaction per
+     person per message; tap the other one to swap, the same one to
+     take it back. Tapping a reaction under a message does the same.
+   • Hold a reaction under a message to see who reacted.
+   • Reply quotes the message above the box; the sent reply shows the
+     quote, and tapping the quote jumps to the original.
+   • Reactions send no notification. Replies notify like any message.
+   Until that SQL has been run, chat works exactly as before, just
+   without these.
+
    Who can see and send what is enforced by the database rules in
    chat-setup.sql. This file only draws it.
    ═══════════════════════════════════════════════════════════════ */
@@ -22,7 +33,12 @@
 'use strict';
 
 const PAGE = 50;                      // messages loaded per screenful
-const COLS = 'id,team_id,athlete_id,sender_id,sender_name,sender_role,body,created_at';
+const COLS_BASE = 'id,team_id,athlete_id,sender_id,sender_name,sender_role,body,created_at';
+const COLS_PLUS = COLS_BASE + ',reply_to,reply_sender,reply_name,reply_body';
+const RX_COLS = 'message_id,user_id,user_name,user_role,kind,created_at';
+const RX = { heart: '❤️', laugh: '😂' };
+const RX_NAME = { heart: 'Heart', laugh: 'Laugh' };
+const HOLD_MS = 450;                  // press this long on a reaction to see who reacted
 const GROUP_MS = 5 * 60 * 1000;       // messages this close together share one name/time label
 
 /* ───────────────────────────────────────────────────────────────
@@ -103,12 +119,73 @@ const CSS = `
 .ch-m.pending .ch-b { opacity:.55; }
 .ch-m.failed .ch-b { background:var(--paper); color:var(--ink); border-color:var(--magenta); }
 .ch-t { font-size:10.5px; font-weight:600; color:var(--ink-3); margin:4px 4px 0; }
-.ch-act { display:none; margin:4px 4px 0; gap:10px; }
+.ch-act { display:none; align-items:center; flex-wrap:wrap; margin:6px 2px 0; gap:6px 12px; }
 .ch-m.act .ch-act { display:flex; }
 .ch-act button, .ch-retry {
   background:none; border:0; padding:4px 0; cursor:pointer; font:inherit;
   font-size:10px; font-weight:800; letter-spacing:1.4px; text-transform:uppercase; color:var(--magenta);
 }
+.ch-act .ch-act-rx { display:flex; gap:6px; }
+.ch-act button.ch-rxb {
+  width:42px; height:36px; padding:0; border:1px solid var(--line); border-radius:18px; background:var(--paper);
+  font-size:18px; letter-spacing:0; text-transform:none; line-height:1; transition:border-color .15s, background .15s, transform .1s;
+}
+.ch-act button.ch-rxb:hover { border-color:var(--blue); }
+.ch-act button.ch-rxb:active { transform:scale(.92); }
+.ch-act button.ch-rxb.on { border-color:var(--blue); background:var(--blue-soft); }
+.ch-act button[data-reply] { color:var(--blue); }
+
+/* Reactions under a message */
+.ch-rx { display:flex; gap:4px; margin:-7px 8px 6px; position:relative; z-index:1; }
+.ch-rx:empty { display:none; }
+.ch-rxc {
+  display:inline-flex; align-items:center; gap:3px; height:24px; padding:0 8px; cursor:pointer;
+  border:1px solid var(--line); border-radius:12px; background:var(--paper); color:var(--ink-2);
+  font-family:inherit; font-size:13px; line-height:1; box-shadow:0 1px 3px rgba(20,22,28,.08);
+  -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; touch-action:manipulation;
+}
+.ch-rxc b { font-size:11.5px; font-weight:800; }
+.ch-rxc.on { border-color:var(--blue); background:#EEF3FF; color:var(--blue); }
+
+/* A reply's quote, inside its bubble */
+.ch-b.has-q { min-width:min(220px, 82%); }
+.ch-q {
+  display:block; width:100%; margin:0 0 6px; padding:6px 9px; text-align:left; cursor:pointer;
+  font:inherit; white-space:normal; color:var(--ink-2); background:var(--wash);
+  border:0; border-left:3px solid var(--blue); border-radius:4px;
+}
+.ch-q-n { display:block; font-size:11px; font-weight:800; color:var(--blue); margin-bottom:1px; }
+.ch-q-t { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; font-size:13px; line-height:1.35; }
+.ch-q.gone { cursor:default; font-style:italic; color:var(--ink-3); }
+.ch-m.mine .ch-q { background:rgba(255,255,255,.16); border-left-color:rgba(255,255,255,.75); color:#fff; }
+.ch-m.mine .ch-q-n { color:#fff; }
+.ch-m.mine .ch-q.gone { color:rgba(255,255,255,.8); }
+.ch-m.flash .ch-b { animation:ch-flash 1.6s ease-out; }
+@keyframes ch-flash { 0%, 35% { box-shadow:0 0 0 3px var(--gold); } 100% { box-shadow:0 0 0 3px transparent; } }
+
+/* Replying: the bar above the message box */
+.ch-compose { flex-wrap:wrap; }
+.ch-replybar {
+  flex:0 0 100%; display:flex; align-items:center; gap:10px; min-width:0;
+  background:var(--paper); border:1px solid var(--line); border-left:3px solid var(--blue); border-radius:4px; padding:7px 6px 7px 11px;
+}
+.ch-replybar[hidden] { display:none; }
+.ch-rb-mid { flex:1; min-width:0; }
+.ch-rb-k { font-size:9px; font-weight:800; letter-spacing:1.6px; text-transform:uppercase; color:var(--blue); }
+.ch-rb-t { font-size:13px; color:var(--ink-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px; }
+.ch-rb-x { width:34px; height:34px; flex-shrink:0; border:0; border-radius:3px; background:none; color:var(--ink-3); font-size:14px; cursor:pointer; }
+.ch-rb-x:hover { background:var(--wash); color:var(--ink); }
+
+/* Who reacted */
+#m-ch-rx .modal { max-width:400px; }
+.ch-wk { font-size:9px; font-weight:800; letter-spacing:2px; text-transform:uppercase; color:var(--ink-3); margin-bottom:5px; }
+.ch-wl { display:flex; flex-direction:column; padding-bottom:10px; }
+.ch-wr { display:flex; align-items:center; gap:12px; padding:11px 2px; border-top:1px solid var(--line); }
+.ch-wr:first-child { border-top:0; }
+.ch-wr-e { width:28px; text-align:center; font-size:20px; line-height:1; flex-shrink:0; }
+.ch-wr-n { flex:1; min-width:0; font-weight:600; font-size:14.5px; color:var(--ink); overflow-wrap:anywhere; }
+.ch-wr-tag { font-size:8.5px; font-weight:800; letter-spacing:1.4px; text-transform:uppercase; color:var(--gold-ink); flex-shrink:0; }
+.ch-wr-none { padding:20px 2px; text-align:center; font-size:13.5px; color:var(--ink-3); }
 
 .ch-compose {
   display:flex; align-items:flex-end; gap:8px; padding:10px 0;
@@ -263,7 +340,17 @@ const C = {
   inboxTimer: null,
   readTimer: null,
   teams: [],
+  rxChannel: null,
+  extras: null,        // reactions + replies set up in Supabase? null = not checked yet
+  rx: {},              // message id → { user id → { kind, name, role, at } }, for the open conversation
+  reply: null,         // { id, sender, name, body } — the message being replied to
+  whoId: null,         // the message whose "who reacted" sheet is open
 };
+const extrasOn = () => C.extras !== false;
+const cols = () => extrasOn() ? COLS_PLUS : COLS_BASE;
+// Supabase's way of saying a column or table isn't there.
+const missing = err => !!err && /reply_|td_message_reactions|relationship|schema cache|does not exist|42703|PGRST200|PGRST204/i
+  .test(String(err.message || '') + ' ' + String(err.code || ''));
 
 /* ───────────────────────────────────────────────────────────────
    MARKUP
@@ -280,6 +367,7 @@ function shellHTML(mode) {
         '<div style="min-width:0"><div class="ch-th-title"></div><div class="ch-th-sub"></div></div></div>' +
       '<div class="ch-msgs"><button type="button" class="btn-sm ch-more" hidden>Load earlier messages</button><div class="ch-mlist"></div></div>' +
       '<form class="ch-compose" autocomplete="off">' +
+        '<div class="ch-replybar" hidden></div>' +
         '<textarea class="ch-input" rows="1" placeholder="Message" aria-label="Message" enterkeyhint="send"></textarea>' +
         '<button type="submit" class="ch-send" disabled>Send</button>' +
       '</form>' +
@@ -347,6 +435,13 @@ function inject() {
         'Its chat and every message in it are deleted too. This can\'t be undone.</p></div>' +
       '<div class="modal-foot"><button class="btn-cancel" type="button" onclick="closeModal(\'m-team-del\')">Cancel</button>' +
         '<button class="btn-confirm danger-btn" type="button" id="m-team-del-go">Delete</button></div>' +
+    '</div></div>' +
+    // Who reacted to a message
+    '<div class="modal-bg" id="m-ch-rx"><div class="modal">' +
+      '<div class="modal-hd"><div style="min-width:0"><div class="ch-wk" id="m-ch-rx-k"></div>' +
+        '<div class="modal-title">Reactions</div></div>' +
+        '<button class="modal-close" type="button" data-close-rx aria-label="Close">&#10005;</button></div>' +
+      '<div class="modal-body" id="m-ch-rx-body"></div>' +
     '</div></div>');
 
   // Closing by tapping outside, like the app's other modals.
@@ -354,6 +449,8 @@ function inject() {
     const bg = document.getElementById(id);
     bg.addEventListener('click', e => { if (e.target === bg) bg.classList.remove('open'); });
   });
+  const who = document.getElementById('m-ch-rx');
+  who.addEventListener('click', e => { if (e.target === who || e.target.closest('[data-close-rx]')) closeWho(); });
 }
 
 function viewFor(mode) {
@@ -369,6 +466,7 @@ function viewFor(mode) {
     mlist:  $('.ch-mlist', wrap),
     more:   $('.ch-more', wrap),
     form:   $('.ch-compose', wrap),
+    rbar:   $('.ch-replybar', wrap),
     input:  $('.ch-input', wrap),
     send:   $('.ch-send', wrap),
     // The athlete screen scrolls the whole page; the coach's message pane scrolls on its own.
@@ -396,6 +494,13 @@ function start() {
         if (status === 'SUBSCRIBED' && C.loadedInbox) catchUp();
       });
   } catch (e) { console.warn('Chat: live updates unavailable —', e.message); }
+  // Reactions on a channel of their own, so if they aren't set up in
+  // Supabase yet, messages still arrive live.
+  try {
+    C.rxChannel = client.channel('td-chat-rx-' + u.id)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'td_message_reactions' }, onRxChange)
+      .subscribe();
+  } catch (e) { C.rxChannel = null; }
 
   if (isCoach()) { C.pendingOpen = BOOT_OPEN; pushSync(); }
   refreshInbox();
@@ -404,8 +509,12 @@ function start() {
 function stop() {
   const client = sb();
   if (C.channel && client) { try { client.removeChannel(C.channel); } catch (e) {} }
+  if (C.rxChannel && client) { try { client.removeChannel(C.rxChannel); } catch (e) {} }
   clearTimeout(C.inboxTimer); clearTimeout(C.readTimer);
-  Object.assign(C, { uid: null, channel: null, inbox: [], inboxErr: null, loadedInbox: false, open: null, filter: '', teams: [] });
+  closeWho();
+  Object.assign(C, { uid: null, channel: null, rxChannel: null, inbox: [], inboxErr: null, loadedInbox: false, open: null,
+                     filter: '', teams: [], rx: {}, reply: null });
+  Object.keys(REPLY_DRAFTS).forEach(k => delete REPLY_DRAFTS[k]);
   ['athlete', 'coach'].forEach(m => {
     const v = viewFor(m);
     if (!v) return;
@@ -413,6 +522,7 @@ function stop() {
     v.list.innerHTML = '';
     v.mlist.innerHTML = '';
     v.input.value = '';
+    v.rbar.hidden = true; v.rbar.innerHTML = '';
     if (v.search) v.search.value = '';
   });
   const vc = $('#v-chat'); if (vc) vc.classList.remove('ch-open');
@@ -539,8 +649,13 @@ async function openThread(thread) {
   const row = C.inbox.find(r => r.thread === thread);
   if (!row) return;
 
+  if (C.open && C.open.thread !== thread) draftSet(C.open.thread, v.input.value);   // switching straight to another one (coach)
   C.open = { thread, kind: row.kind, team_id: row.team_id, athlete_id: row.athlete_id,
              title: row.title, members: row.members, msgs: [], hasMore: false, loading: true };
+  C.rx = {};
+  C.reply = REPLY_DRAFTS[thread] || null;
+  closeWho();
+  renderReplyBar();
   v.wrap.classList.add('is-thread');
   if (v.mode === 'athlete') { $('#v-chat').classList.add('ch-open'); }
 
@@ -555,11 +670,11 @@ async function openThread(thread) {
   renderInbox();
   if (v.mode === 'athlete') window.scrollTo(0, 0);
 
-  const { data, error } = await threadQuery().order('created_at', { ascending: false }).order('id', { ascending: false }).limit(PAGE);
+  const { data, error } = await pageQuery(q => q.order('created_at', { ascending: false }).order('id', { ascending: false }).limit(PAGE), true);
   if (!C.open || C.open.thread !== thread) return;
   C.open.loading = false;
   if (error) { v.mlist.innerHTML = '<div class="ch-note err">Couldn’t load messages. ' + esc(error.message) + '</div>'; return; }
-  C.open.msgs = (data || []).reverse();
+  C.open.msgs = takeRx(data || []).reverse();
   C.open.hasMore = (data || []).length === PAGE;
   renderMsgs();
   scrollBottom(true);
@@ -573,6 +688,10 @@ function closeThread() {
   if (!v || !C.open) return;
   draftSet(C.open.thread, v.input.value);
   C.open = null;
+  C.rx = {};
+  C.reply = null;
+  closeWho();
+  renderReplyBar();
   v.wrap.classList.remove('is-thread');
   v.input.blur();
   if (v.mode === 'athlete') {
@@ -583,22 +702,49 @@ function closeThread() {
   renderInbox();
 }
 
-function threadQuery() {
-  const q = sb().from('td_messages').select(COLS);
+function threadQuery(withRx) {
+  const sel = cols() + (withRx && extrasOn() ? ',rx:td_message_reactions(' + RX_COLS + ')' : '');
+  const q = sb().from('td_messages').select(sel);
   return C.open.kind === 'team' ? q.eq('team_id', C.open.team_id) : q.eq('athlete_id', C.open.athlete_id);
 }
+
+// Messages, with their reactions, falling back to plain messages if
+// chat-reactions-setup.sql hasn't been run yet.
+async function pageQuery(build, withRx) {
+  let res = await build(threadQuery(withRx));
+  if (res.error && extrasOn() && missing(res.error)) {
+    C.extras = false;
+    console.warn('Chat: reactions and replies are off until chat-reactions-setup.sql is run in Supabase —', res.error.message);
+    res = await build(threadQuery(false));
+  } else if (!res.error && withRx && C.extras === null) {
+    C.extras = true;
+  }
+  return res;
+}
+
+// Reactions that came along with the messages → C.rx.
+function takeRx(rows) {
+  rows.forEach(r => {
+    if (!Array.isArray(r.rx)) return;
+    const map = C.rx[r.id] = {};
+    r.rx.forEach(x => { map[x.user_id] = rxEntry(x); });
+    delete r.rx;
+  });
+  return rows;
+}
+const rxEntry = x => ({ kind: x.kind, name: x.user_name || 'Athlete', role: x.user_role, at: x.created_at });
 
 async function loadEarlier() {
   const v = C.view, o = C.open;
   if (!o || !o.msgs.length) return;
   v.more.disabled = true;
   const oldest = o.msgs.find(m => !m.tmp);
-  const { data, error } = await threadQuery().lt('created_at', oldest.created_at)
-    .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(PAGE);
+  const { data, error } = await pageQuery(q => q.lt('created_at', oldest.created_at)
+    .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(PAGE), true);
   v.more.disabled = false;
   if (C.open !== o || error) return;
   const sc = v.scroller, before = sc.scrollHeight;
-  o.msgs = (data || []).reverse().concat(o.msgs);
+  o.msgs = takeRx(data || []).reverse().concat(o.msgs);
   o.hasMore = (data || []).length === PAGE;
   renderMsgs();
   sc.scrollTop += sc.scrollHeight - before;          // keep the reader where they were
@@ -610,12 +756,27 @@ async function catchUp() {
   const o = C.open;
   if (!o || o.loading) return;
   const last = [...o.msgs].reverse().find(m => !m.tmp);
-  let q = threadQuery();
-  if (last) q = q.gt('created_at', last.created_at);
-  const { data } = await q.order('created_at', { ascending: true }).limit(200);
-  if (C.open !== o || !data || !data.length) return;
-  data.forEach(addMsg);
-  if (threadVisible()) markRead(o.thread);
+  const { data } = await pageQuery(q => (last ? q.gt('created_at', last.created_at) : q)
+    .order('created_at', { ascending: true }).limit(200), true);
+  if (C.open !== o) return;
+  if (data && data.length) {
+    takeRx(data).forEach(addMsg);
+    if (threadVisible()) markRead(o.thread);
+  }
+  refreshRx();                                        // reactions that changed meanwhile
+}
+
+// Reload the reactions on every message on screen.
+async function refreshRx() {
+  const o = C.open, client = sb();
+  if (!o || !client || !extrasOn()) return;
+  const ids = o.msgs.filter(m => !m.tmp).map(m => m.id);
+  if (!ids.length) return;
+  const { data, error } = await client.from('td_message_reactions').select(RX_COLS).in('message_id', ids);
+  if (C.open !== o || error) return;
+  ids.forEach(id => { C.rx[id] = {}; });
+  (data || []).forEach(x => { (C.rx[x.message_id] = C.rx[x.message_id] || {})[x.user_id] = rxEntry(x); });
+  ids.forEach(paintRx);
 }
 
 /* ── Drawing messages ──────────────────────────────── */
@@ -627,21 +788,197 @@ function msgHTML(m, prev) {
   const sameRun = prev && !newDay && prev.sender_id === m.sender_id && (d - new Date(prev.created_at)) < GROUP_MS;
   const showName = !mine && !sameRun && C.open.kind === 'team';
   const canDelete = !m.tmp && (mine || isCoach());
+  const extras = !m.tmp && C.extras === true;
 
   let h = newDay ? '<div class="ch-day">' + esc(dayLabel(d)) + '</div>' : '';
   h += '<div class="ch-m' + (mine ? ' mine' : '') + (fromCoach && !mine ? ' coach' : '') + (sameRun ? '' : ' gap') +
        (m.tmp ? (m.failed ? ' failed' : ' pending') : '') + '" data-id="' + esc(m.id) + '">';
   if (showName) h += '<div class="ch-who' + (fromCoach ? ' coach' : '') + '">' + esc(fromCoach ? (m.sender_name + ' · Coach') : m.sender_name) + '</div>';
-  h += '<div class="ch-b">' + linkify(esc(m.body)) + '</div>';
+  const q = quoteHTML(m);
+  h += '<div class="ch-b' + (q ? ' has-q' : '') + '">' + q + linkify(esc(m.body)) + '</div>';
+  h += '<div class="ch-rx">' + rxHTML(m.id) + '</div>';
   if (m.failed) h += '<div class="ch-t">Not sent · <button type="button" class="ch-retry" data-retry="' + esc(m.id) + '">Try again</button></div>';
   else h += '<div class="ch-t" data-t>' + (m.tmp ? 'Sending…' : esc(clock(d))) + '</div>';
-  if (canDelete) h += '<div class="ch-act"><button type="button" data-del="' + esc(m.id) + '">Delete</button></div>';
+  if (extras || canDelete) {
+    h += '<div class="ch-act">' +
+      (extras ? '<span class="ch-act-rx">' + actRxHTML(m.id) + '</span>' +
+                '<button type="button" data-reply="' + esc(m.id) + '">Reply</button>' : '') +
+      (canDelete ? '<button type="button" data-del="' + esc(m.id) + '">Delete</button>' : '') +
+    '</div>';
+  }
   return h + '</div>';
+}
+
+// A reply's quote of the message it answers. Tapping it goes there.
+function quoteHTML(m) {
+  if (m.reply_to == null) return '';
+  if (m.reply_body == null) return '<button type="button" class="ch-q gone" disabled><span class="ch-q-t">Original message deleted</span></button>';
+  const who = m.reply_sender && m.reply_sender === C.uid ? 'You' : (m.reply_name || 'Athlete');
+  return '<button type="button" class="ch-q" data-jump="' + esc(m.reply_to) + '" aria-label="Go to the message from ' + esc(who) + '">' +
+    '<span class="ch-q-n">' + esc(who) + '</span><span class="ch-q-t">' + esc(m.reply_body) + '</span></button>';
+}
+
+/* ── Reactions ─────────────────────────────────────── */
+const myRx = id => { const r = C.rx[id] && C.rx[id][C.uid]; return r ? r.kind : null; };
+
+// The little ❤️ 2 😂 1 under a message.
+function rxHTML(id) {
+  const map = C.rx[id];
+  if (!map) return '';
+  const n = { heart: 0, laugh: 0 };
+  Object.values(map).forEach(r => { if (n[r.kind] != null) n[r.kind]++; });
+  const mine = myRx(id);
+  return Object.keys(RX).filter(k => n[k]).map(k =>
+    '<button type="button" class="ch-rxc' + (mine === k ? ' on' : '') + '" data-rxc="' + k + '" ' +
+      'aria-label="' + RX_NAME[k] + ', ' + n[k] + '. Hold to see who." title="Hold to see who reacted">' +
+      RX[k] + (n[k] > 1 ? '<b>' + n[k] + '</b>' : '') + '</button>').join('');
+}
+// The ❤️ 😂 buttons in a message's action row.
+function actRxHTML(id) {
+  const mine = myRx(id);
+  return Object.keys(RX).map(k =>
+    '<button type="button" class="ch-rxb' + (mine === k ? ' on' : '') + '" data-react="' + k + '" ' +
+      'aria-pressed="' + (mine === k) + '" aria-label="' + RX_NAME[k] + '">' + RX[k] + '</button>').join('');
+}
+
+// Redraw one message's reactions without redrawing the conversation
+// (which would close any open action row).
+function paintRx(id) {
+  const v = C.view;
+  if (!v || !C.open) return;
+  const el = v.mlist.querySelector('.ch-m[data-id="' + String(id).replace(/"/g, '') + '"]');
+  if (el) {
+    const stick = nearBottom();
+    const box = $('.ch-rx', el); if (box) box.innerHTML = rxHTML(id);
+    const act = $('.ch-act-rx', el); if (act) act.innerHTML = actRxHTML(id);
+    if (stick) scrollBottom();
+  }
+  if (C.whoId != null && String(C.whoId) === String(id)) renderWho();
+}
+
+async function react(id, kind) {
+  const client = sb();
+  if (!client || !C.open || !C.uid) return;
+  const map = C.rx[id] = C.rx[id] || {};
+  const before = map[C.uid] || null;
+  const next = before && before.kind === kind ? null : kind;      // same one again takes it back
+  if (next) map[C.uid] = { kind: next, name: me().name || 'You', role: me().role, at: new Date().toISOString() };
+  else delete map[C.uid];
+  paintRx(id);
+  const { error } = await client.rpc('td_chat_react', { p_message_id: Number(id), p_kind: next });
+  if (error) {
+    console.warn('Chat: reaction failed —', error.message);
+    if (C.rx[id]) { if (before) C.rx[id][C.uid] = before; else delete C.rx[id][C.uid]; }
+    paintRx(id);
+    showToast(missing(error) ? 'Reactions aren’t set up yet. Run chat-reactions-setup.sql in Supabase.'
+      : 'Couldn’t send that reaction', 'err');
+  }
+}
+
+// Live: someone reacted, swapped or took one back.
+function onRxChange(p) {
+  if (!p || !C.open) return;
+  const row = p.eventType === 'DELETE' ? p.old : p.new;
+  if (!row || row.message_id == null || !row.user_id) return;
+  const id = row.message_id;
+  if (!C.open.msgs.some(m => !m.tmp && String(m.id) === String(id))) return;
+  if (p.eventType === 'DELETE') { if (C.rx[id]) delete C.rx[id][row.user_id]; }
+  else (C.rx[id] = C.rx[id] || {})[row.user_id] = rxEntry(row);
+  paintRx(id);
+}
+
+/* ── Who reacted (hold a reaction) ─────────────────── */
+function openWho(id) {
+  C.whoId = id;
+  renderWho();
+  openModal('m-ch-rx');
+}
+function closeWho() {
+  C.whoId = null;
+  const m = document.getElementById('m-ch-rx');
+  if (m) m.classList.remove('open');
+}
+function renderWho() {
+  const body = document.getElementById('m-ch-rx-body'), k = document.getElementById('m-ch-rx-k');
+  if (!body || C.whoId == null) return;
+  const map = C.rx[C.whoId] || {};
+  const order = Object.keys(RX);
+  const rows = Object.keys(map).map(uid => Object.assign({ uid }, map[uid]))
+    .sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || String(a.at).localeCompare(String(b.at)));
+  const n = {}; rows.forEach(r => { n[r.kind] = (n[r.kind] || 0) + 1; });
+  k.textContent = order.filter(x => n[x]).map(x => RX[x] + ' ' + n[x]).join('   ');
+  body.innerHTML = rows.length ? '<div class="ch-wl">' + rows.map(r =>
+    '<div class="ch-wr"><span class="ch-wr-e" aria-label="' + RX_NAME[r.kind] + '">' + (RX[r.kind] || '') + '</span>' +
+      '<span class="ch-wr-n">' + esc(r.uid === C.uid ? 'You' : r.name) + '</span>' +
+      (r.role === 'coach' && r.uid !== C.uid ? '<span class="ch-wr-tag">Coach</span>' : '') + '</div>').join('') + '</div>'
+    : '<div class="ch-wr-none">No reactions.</div>';
+}
+
+/* ── Replying ──────────────────────────────────────── */
+const REPLY_DRAFTS = {};     // a reply started in a conversation you then left
+
+function startReply(id) {
+  const o = C.open, v = C.view;
+  const m = o && o.msgs.find(x => !x.tmp && String(x.id) === String(id));
+  if (!m || !v) return;
+  C.reply = { id: m.id, sender: m.sender_id, name: m.sender_name, body: m.body };
+  v.mlist.querySelectorAll('.ch-m.act').forEach(x => x.classList.remove('act'));
+  renderReplyBar();
+  v.input.focus();
+}
+function cancelReply() {
+  C.reply = null;
+  renderReplyBar();
+}
+function renderReplyBar() {
+  const v = C.view;
+  if (!v || !v.rbar) return;
+  const r = C.reply;
+  if (C.open) { if (r) REPLY_DRAFTS[C.open.thread] = r; else delete REPLY_DRAFTS[C.open.thread]; }
+  const stick = C.open && nearBottom();
+  if (!r) { v.rbar.hidden = true; v.rbar.innerHTML = ''; }
+  else {
+    const who = r.sender === C.uid ? 'yourself' : firstName(r.name || 'Athlete');
+    v.rbar.hidden = false;
+    v.rbar.innerHTML = '<div class="ch-rb-mid"><div class="ch-rb-k">Replying to ' + esc(who) + '</div>' +
+      '<div class="ch-rb-t">' + esc(String(r.body || '').replace(/\s+/g, ' ')) + '</div></div>' +
+      '<button type="button" class="ch-rb-x" aria-label="Cancel reply">&#10005;</button>';
+  }
+  if (stick) scrollBottom();
+}
+
+// Tapping a quote: scroll to the original, loading earlier messages if
+// it's further back than what's on screen.
+async function jumpTo(id) {
+  const v = C.view, o = C.open;
+  if (!v || !o) return;
+  const find = () => v.mlist.querySelector('.ch-m[data-id="' + String(id).replace(/"/g, '') + '"]');
+  let el = find(), pages = 0;
+  while (!el && o.hasMore && pages < 10 && C.open === o) { await loadEarlier(); pages++; el = find(); }
+  if (C.open !== o) return;
+  if (!el) { showToast('That message is too far back to show', 'err'); return; }
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1700);
+}
+
+// A message gone: its reactions, and the text of any quote of it.
+function forgetMsg(id) {
+  const o = C.open;
+  delete C.rx[id];
+  if (C.whoId != null && String(C.whoId) === String(id)) closeWho();
+  if (C.reply && String(C.reply.id) === String(id)) cancelReply();
+  Object.keys(REPLY_DRAFTS).forEach(t => { if (String(REPLY_DRAFTS[t].id) === String(id)) delete REPLY_DRAFTS[t]; });
+  let quoted = false;
+  if (o) o.msgs.forEach(m => { if (m.reply_to != null && String(m.reply_to) === String(id) && m.reply_body != null) { m.reply_body = null; quoted = true; } });
+  return quoted;
 }
 
 function renderMsgs() {
   const v = C.view, o = C.open;
   if (!v || !o) return;
+  const actOpen = (v.mlist.querySelector('.ch-m.act') || {}).dataset;
+  const keepAct = actOpen && actOpen.id;
   v.more.hidden = !o.hasMore;
   if (!o.msgs.length) {
     v.mlist.innerHTML = '<div class="ch-empty-th">' + (o.kind === 'team'
@@ -657,6 +994,7 @@ function renderMsgs() {
   nodes.forEach((n, i) => {
     const next = nodes[i + 1], t = n.querySelector('[data-t]');
     if (t && next && !next.classList.contains('gap') && !n.classList.contains('pending')) t.style.display = 'none';
+    if (keepAct && n.dataset.id === keepAct && n.querySelector('.ch-act')) n.classList.add('act');   // a new message arriving doesn't close it
   });
 }
 
@@ -708,7 +1046,8 @@ function onDelete(old) {
   if (C.open) {
     const n = C.open.msgs.length;
     C.open.msgs = C.open.msgs.filter(m => String(m.id) !== String(old.id));
-    if (C.open.msgs.length !== n) renderMsgs();
+    const quoted = forgetMsg(old.id);
+    if (C.open.msgs.length !== n || quoted) renderMsgs();
   }
   scheduleInbox();
 }
@@ -736,17 +1075,27 @@ async function send(retryOf) {
     if (!body) return;
     msg = { id: 'tmp-' + (++C.tmpN), tmp: true, body, sender_id: C.uid, sender_name: me().name, sender_role: me().role,
             created_at: new Date().toISOString(), team_id: o.team_id, athlete_id: o.athlete_id };
+    const r = extrasOn() ? C.reply : null;
+    if (r) Object.assign(msg, { reply_to: r.id, reply_sender: r.sender, reply_name: r.name,
+                                reply_body: String(r.body || '').replace(/\s+/g, ' ').slice(0, 300) });
     o.msgs.push(msg);
     v.input.value = '';
     draftSet(o.thread, '');
     growInput();
+    if (C.reply) cancelReply();
   }
   renderMsgs();
   scrollBottom();
 
   const payload = o.kind === 'team' ? { team_id: o.team_id, body: msg.body } : { athlete_id: o.athlete_id, body: msg.body };
-  const { data, error } = await client.from('td_messages').insert(payload).select(COLS).single();
+  if (msg.reply_to != null) payload.reply_to = msg.reply_to;
+  const { data, error } = await client.from('td_messages').insert(payload).select(cols()).single();
   if (C.open !== o) return;
+  if (error && msg.reply_to != null && /replied to/i.test(error.message)) {
+    // The message being replied to was deleted meanwhile: send it as a plain message.
+    Object.assign(msg, { reply_to: null, reply_sender: null, reply_name: null, reply_body: null });
+    return send(msg);
+  }
   if (error) {
     msg.failed = true;
     console.warn('Chat: send failed —', error.message);
@@ -768,6 +1117,7 @@ async function deleteMsg(id) {
   const { error } = await client.from('td_messages').delete().eq('id', id);
   if (error) { showToast('Couldn’t delete that message', 'err'); return; }
   o.msgs = o.msgs.filter(m => String(m.id) !== String(id));
+  forgetMsg(id);
   renderMsgs();
   scheduleInbox(0);
 }
@@ -814,9 +1164,54 @@ function wire(mode) {
     }, 50));
   }
 
+  // The reply bar's ✕, without dropping the keyboard.
+  v.rbar.addEventListener('pointerdown', e => { if (e.target.closest('.ch-rb-x') && document.activeElement === v.input) e.preventDefault(); });
+  v.rbar.addEventListener('click', e => { if (e.target.closest('.ch-rb-x')) cancelReply(); });
+  v.input.addEventListener('keydown', e => { if (e.key === 'Escape' && C.reply) { e.preventDefault(); cancelReply(); } });
+
+  // Hold a reaction to see who reacted; a right-click does the same.
+  let hold = null;
+  const endHold = () => { if (hold) { clearTimeout(hold.t); hold = null; } };
+  v.mlist.addEventListener('pointerdown', e => {
+    const c = e.target.closest('.ch-rxc');
+    if (!c || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const id = c.closest('.ch-m').dataset.id;
+    endHold();
+    hold = { x: e.clientX, y: e.clientY, t: setTimeout(() => {
+      hold = null;
+      eatClick();                                     // lifting the finger mustn't also tap the chip, or the sheet behind it
+      if (navigator.vibrate) { try { navigator.vibrate(10); } catch (err) {} }
+      openWho(id);
+    }, HOLD_MS) };
+  });
+  v.mlist.addEventListener('pointermove', e => {
+    if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 10) endHold();
+  });
+  v.mlist.addEventListener('pointerup', endHold);
+  v.mlist.addEventListener('pointercancel', endHold);
+  v.mlist.addEventListener('contextmenu', e => {
+    const c = e.target.closest('.ch-rxc');
+    if (!c) return;
+    e.preventDefault(); endHold();
+    openWho(c.closest('.ch-m').dataset.id);
+  });
+
   v.mlist.addEventListener('click', e => {
     const retry = e.target.closest('[data-retry]');
     if (retry) { const m = C.open && C.open.msgs.find(x => String(x.id) === retry.dataset.retry); if (m) send(m); return; }
+    const chip = e.target.closest('.ch-rxc');
+    if (chip) { react(chip.closest('.ch-m').dataset.id, chip.dataset.rxc); return; }
+    const rb = e.target.closest('[data-react]');
+    if (rb) {
+      const m = rb.closest('.ch-m');
+      react(m.dataset.id, rb.dataset.react);
+      m.classList.remove('act');
+      return;
+    }
+    const rp = e.target.closest('[data-reply]');
+    if (rp) { startReply(rp.dataset.reply); return; }
+    const q = e.target.closest('[data-jump]');
+    if (q) { jumpTo(q.dataset.jump); return; }
     const del = e.target.closest('[data-del]');
     if (del) {
       if (del.dataset.armed) { deleteMsg(del.dataset.del); return; }
@@ -835,6 +1230,17 @@ function wire(mode) {
   });
 }
 function viewForCache(mode) { return C.view && C.view.mode === mode ? C.view : null; }
+
+// After a hold opens the sheet, the click that follows the finger
+// lifting is swallowed, wherever it lands.
+let eatUntil = 0;
+function eatClick() { eatUntil = Infinity; }
+['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, () => {
+  if (eatUntil === Infinity) eatUntil = Date.now() + 500;
+}, true));
+document.addEventListener('click', e => {
+  if (Date.now() < eatUntil) { eatUntil = 0; e.preventDefault(); e.stopPropagation(); }
+}, true);
 
 /* ───────────────────────────────────────────────────────────────
    TEAMS (coach)
