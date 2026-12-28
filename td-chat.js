@@ -1225,8 +1225,27 @@ function wire(mode) {
       if (!m.querySelector('.ch-act')) return;
       const was = m.classList.contains('act');
       v.mlist.querySelectorAll('.ch-m.act').forEach(x => x.classList.remove('act'));
-      if (!was) m.classList.add('act');
+      if (!was) { m.classList.add('act'); revealAct(m); }
     }
+  });
+}
+
+// An action row opened on a message near the bottom can end up behind
+// the message box: scroll just enough to show all of it.
+function revealAct(m) {
+  const v = C.view, act = m && m.querySelector('.ch-act');
+  if (!v || !act) return;
+  requestAnimationFrame(() => {
+    const sc = v.scroller;
+    const page = sc === document.scrollingElement || sc === document.documentElement || sc === document.body;
+    // What's visible ends at the message box (or the scrolling pane's edge).
+    const bottom = page
+      ? Math.min(window.innerHeight, v.form.getBoundingClientRect().top)
+      : Math.min(sc.getBoundingClientRect().bottom, v.form.getBoundingClientRect().top);
+    const over = act.getBoundingClientRect().bottom + 10 - bottom;
+    if (over <= 0) return;
+    if (page) window.scrollBy({ top: over, behavior: 'smooth' });
+    else sc.scrollBy({ top: over, behavior: 'smooth' });
   });
 }
 function viewForCache(mode) { return C.view && C.view.mode === mode ? C.view : null; }
