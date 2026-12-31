@@ -5,7 +5,7 @@
    </body>:
 
        <script src="td-chat.js?v=3"></script>
-       <script src="td-leaderboard.js?v=1"></script>
+       <script src="td-leaderboard.js?v=2"></script>
 
    Needs leaderboard-setup.sql run once in Supabase first.
 
@@ -27,10 +27,10 @@
    Athlete (team chat)
    • The trophy bar shows the pinned workout and where they stand.
    • Tap it: the workout, and everyone's scores, ranked. Rx scores rank
-     above Scaled ones on the one board. Fist bump anyone's score.
+     above Modified ones on the one board. Fist bump anyone's score.
    • Log your score: boxes made for the kind of score (minutes and
-     seconds, rounds + reps, a weight…), Rx or Scaled, and a note for
-     what was scaled. Optionally posted to the team chat too.
+     seconds, rounds + reps, a weight…), Rx or Modified, and a note for
+     what was modified. Optionally posted to the team chat too.
    • Older workouts stay available from the picker at the top.
 
    Scores update live. Who can see and change what is enforced by the
@@ -293,7 +293,7 @@ function result(w, sc) {
   return { value: v, text: withUnit(w, v) };
 }
 
-// Rx above Scaled; finishers above capped; then by the workout's direction.
+// Rx above Modified; finishers above capped; then by the workout's direction.
 function cmp(w, a, b) {
   if (!!a.scaled !== !!b.scaled) return a.scaled ? 1 : -1;
   if (!!a.res.bad !== !!b.res.bad) return a.res.bad ? 1 : -1;
@@ -552,7 +552,7 @@ function renderSheet(force) {
     const anyRx = rows.some(r => !r.scaled);
     let shownSep = false;
     rows.forEach(r => {
-      if (r.scaled && anyRx && !shownSep) { h += '<div class="lb-sep">Scaled</div>'; shownSep = true; }
+      if (r.scaled && anyRx && !shownSep) { h += '<div class="lb-sep">Modified</div>'; shownSep = true; }
       h += rowHTML(w, r);
     });
   }
@@ -579,7 +579,7 @@ function rowHTML(w, r) {
     '<span class="lb-rk' + rk + '">' + r.rank + '</span>' +
     '<div class="lb-mid">' +
       '<div class="lb-name">' + esc(r.athlete_name || 'Athlete') + (mine ? ' <span style="font-weight:600;color:var(--ink-3)">(you)</span>' : '') +
-        (r.scaled ? '<span class="lb-tag sc">Scaled</span>' : '<span class="lb-tag rx">Rx</span>') + '</div>' +
+        (r.scaled ? '<span class="lb-tag sc">Modified</span>' : '<span class="lb-tag rx">Rx</span>') + '</div>' +
       (r.note ? '<div class="lb-note">' + esc(r.note) + '</div>' : '') +
       (parts ? '<div class="lb-parts">' + parts + '</div>' : '') +
     '</div>' +
@@ -696,12 +696,12 @@ function fillScoreForm() {
   const es = ex ? ex.entries || [] : [];
   for (let i = 0; i < w.score_count; i++) h += entryHTML(w, i, es[i]);
 
-  h += '<div class="fld"><label>Rx or scaled?</label><div class="lb-seg">' +
+  h += '<div class="fld"><label>Rx or modified?</label><div class="lb-seg">' +
     '<button type="button" data-scaled="0"' + (SF.scaled ? '' : ' class="on"') + '>Rx</button>' +
-    '<button type="button" data-scaled="1"' + (SF.scaled ? ' class="on"' : '') + '>Scaled</button></div></div>';
+    '<button type="button" data-scaled="1"' + (SF.scaled ? ' class="on"' : '') + '>Modified</button></div></div>';
   h += '<div class="fld"><label>Note <span style="font-weight:400;opacity:.6">(optional)</span></label>' +
     '<textarea id="lb-sf-note" maxlength="500" rows="2" placeholder="' +
-    (SF.scaled ? 'What did you scale? Weight, reps, movement subs…' : 'How it went, splits, anything to add') + '">' +
+    (SF.scaled ? 'What did you modify? Weight, reps, movement subs…' : 'How it went, splits, anything to add') + '">' +
     esc(ex ? ex.note : '') + '</textarea></div>';
   if (!ex && (!coach || SF.athleteId === L.uid)) {
     h += '<label class="lb-chk" style="margin:-4px 0 8px"><input type="checkbox" id="lb-sf-share"' +
@@ -832,7 +832,7 @@ async function saveScore() {
 
   if (share && share.checked) {
     const txt = result(w, res.data).text;
-    const body = '🏆 ' + w.title + ': ' + txt + (SF.scaled ? ' (Scaled)' : ' (Rx)') + (note ? '\n' + note : '');
+    const body = '🏆 ' + w.title + ': ' + txt + (SF.scaled ? ' (Modified)' : ' (Rx)') + (note ? '\n' + note : '');
     client.from('td_messages').insert({ team_id: w.team_id, body: body.slice(0, 4000) })
       .then(({ error }) => { if (error) console.warn('Leaderboard: chat post failed —', error.message); });
   }
@@ -1098,7 +1098,7 @@ function wire() {
       SF.scaled = seg.dataset.scaled === '1';
       sf.querySelectorAll('[data-scaled]').forEach(b => b.classList.toggle('on', b === seg));
       const note = $('#lb-sf-note');
-      if (note) note.placeholder = SF.scaled ? 'What did you scale? Weight, reps, movement subs…' : 'How it went, splits, anything to add';
+      if (note) note.placeholder = SF.scaled ? 'What did you modify? Weight, reps, movement subs…' : 'How it went, splits, anything to add';
       if (SF.scaled && note && !note.value) note.focus();
       return;
     }
