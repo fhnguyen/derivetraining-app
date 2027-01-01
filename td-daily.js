@@ -4,7 +4,7 @@
    An add-on. Load it AFTER athlete-tabs.js, with the others just
    above </body>:
 
-       <script src="td-daily.js?v=4"></script>
+       <script src="td-daily.js?v=5"></script>
 
    Needs daily-log-setup.sql run once in Supabase first.
 
@@ -462,11 +462,13 @@ function wire() {
   document.addEventListener('td:tabreselect', e => { if (e.detail === 'daily' && D.day) { $('dl-back').hidden = true; openDay(isoToday()); } });
   document.addEventListener('visibilitychange', () => {
     if (!D.uid) return;
-    if (document.visibilityState === 'hidden') { if (Object.keys(pending()).length) save(); return; }
+    // Phones freeze the app the moment it's put away, so don't wait for the
+    // timers: send now, and check again for anything left on the way back.
+    if (document.visibilityState === 'hidden') { if (on()) save().then(toSheet); return; }
     refreshSwitch();
-    if (on()) { save(); D.loaded = {}; if (showing()) { if (newDay() && $('dl-back').hidden) openDay(isoToday()); else loadWeek(weekOf(D.day)); } else if (S.selDate) loadWeek(weekOf(S.selDate)); }
+    if (on()) { save().then(toSheet); D.loaded = {}; if (showing()) { if (newDay() && $('dl-back').hidden) openDay(isoToday()); else loadWeek(weekOf(D.day)); } else if (S.selDate) loadWeek(weekOf(S.selDate)); }
   });
-  window.addEventListener('online', () => { if (on()) save(); });
+  window.addEventListener('online', () => { if (on()) save().then(toSheet); });
 }
 
 /* ── On or off for this athlete ─────────────────────────────── */
