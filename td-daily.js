@@ -4,7 +4,7 @@
    An add-on. Load it AFTER athlete-tabs.js, with the others just
    above </body>:
 
-       <script src="td-daily.js?v=3"></script>
+       <script src="td-daily.js?v=4"></script>
 
    Needs daily-log-setup.sql run once in Supabase first.
 
@@ -15,8 +15,11 @@
 
    Athlete (only when it's on)
    • A Daily tab in the bottom bar. Pick a day, then: total sleep, how
-     the sleep felt (1–5), body weight in lb, and grams of carbs, protein and fat. All
+     the sleep felt (1–5), body weight (lb or kg), and grams of carbs, protein and fat. All
      optional. Saves as they type; past days can be filled in or fixed.
+
+   • Weight is stored and sent to the sheet in lb. An athlete who picks
+     kg types and sees kg, and it stays on kg for them.
 
    • Each day in Train has a button at the top that opens that day's log,
      and shows what's in it. "Workout" on the log goes back.
@@ -98,6 +101,10 @@ const CSS = `
 .dl-go svg { width:20px; height:20px; flex-shrink:0; color:var(--gold-ink); }
 .dl-go-t { flex:1; min-width:0; font-size:13.5px; font-weight:700; line-height:1.4; }
 .dl-go-c { flex-shrink:0; font-size:18px; line-height:1; color:var(--ink-3); }
+.dl-unit { display:flex; align-self:flex-end; flex-shrink:0; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
+.dl-unit button { width:52px; height:54px; border:0; background:var(--paper); cursor:pointer; font-family:var(--sans); font-size:13px; font-weight:800; color:var(--ink-3); }
+.dl-unit button + button { border-left:1px solid var(--line); }
+.dl-unit button.on { background:var(--blue); color:#fff; }
 #m-daily-row { border-bottom:1px solid var(--line); margin:4px 0 14px; }
 #m-daily-row[hidden] { display:none; }
 #m-daily-row .toggle { flex-shrink:0; }
@@ -272,7 +279,8 @@ function inject() {
             [1, 2, 3, 4, 5].map(n => '<button type="button" data-feel="' + n + '" aria-pressed="false">' + n + '</button>').join('') + '</div>' +
           '<div class="dl-ends"><span>Rough</span><span>Great</span></div></div>' +
         '<div class="dl-card weight"><div class="dl-t">Body weight</div><div class="dl-h">Optional. First thing in the morning is easiest to compare.</div>' +
-          '<div class="dl-row">' + box('dl-weight_lb', 'lb', 'Weight') + '</div></div>' +
+          '<div class="dl-row">' + box('dl-weight_lb', 'lb', 'Weight') +
+            '<div class="dl-unit" role="group" aria-label="Weight units"><button type="button" data-wu="lb">lb</button><button type="button" data-wu="kg">kg</button></div></div></div>' +
         '<div class="dl-card food"><div class="dl-t">Macros</div><div class="dl-h">Total for the day.</div>' +
           '<div class="dl-row">' + MACROS.map(m => box('dl-' + m[0], 'g', m[1])).join('') + '</div></div>' +
         '<div class="dl-st" id="dl-st" role="status"></div>' +
@@ -335,7 +343,7 @@ function fill() {
   $('dl-hr').value  = r.sleep_min == null ? '' : Math.floor(r.sleep_min / 60);
   $('dl-min').value = r.sleep_min == null ? '' : r.sleep_min % 60;
   MACROS.forEach(m => { $('dl-' + m[0]).value = r[m[0]] == null ? '' : r[m[0]]; });
-  $('dl-weight_lb').value = r.weight_lb == null ? '' : r.weight_lb;
+  showWeight(r.weight_lb);
   showFeel(r.sleep_feel);
   document.querySelectorAll('#v-daily .dl-box.bad').forEach(b => b.classList.remove('bad'));
 }
@@ -382,17 +390,48 @@ function readMacro(f) {
   change(f, v == null ? null : Math.round(v));
 }
 
+/* Stored in lb to a tenth. That's finer than a tenth of a kg, so a weight
+   typed in kg always reads back as the same number. */
+const LB_PER_KG = 2.2046226218;
+const tenth = n => Math.round(n * 10) / 10;
+const unitKey = () => 'td_weight_unit_' + D.uid;
+function unit() {
+  let u = null;
+  try { u = localStorage.getItem(unitKey()); } catch (e) {}
+  return (u || (me() && me().weightUnit)) === 'kg' ? 'kg' : 'lb';
+}
+function showWeight(lb) {
+  const u = unit();
+  $('dl-weight_lb').value = lb == null ? '' : u === 'kg' ? tenth(lb / LB_PER_KG) : lb;
+  $('dl-weight_lb').nextElementSibling.textContent = u;
+  document.querySelectorAll('#v-daily [data-wu]').forEach(b => {
+    b.classList.toggle('on', b.dataset.wu === u); b.setAttribute('aria-pressed', b.dataset.wu === u);
+  });
+}
+// Their pick sticks: on this phone right away, and on their profile for other devices.
+async function pickUnit(u) {
+  if (u === unit()) return;
+  me().weightUnit = u;
+  try { localStorage.setItem(unitKey(), u); } catch (e) {}
+  if ($('dl-weight_lb').closest('.dl-box').classList.contains('bad')) { mark('dl-weight_lb', false); status(''); }
+  showWeight(rowFor(D.day).weight_lb);
+  const { error } = await sb().from('profiles').update({ weight_unit: u }).eq('id', D.uid);
+  if (error) console.warn('Weight unit kept on this phone only:', error.message);
+}
 function readWeight() {
-  const v = num('dl-weight_lb'), bad = v != null && !(v >= 0.1 && v <= WEIGHT_MAX);
+  const t = num('dl-weight_lb'), v = t == null ? null : tenth(unit() === 'kg' ? t * LB_PER_KG : t);
+  const bad = v != null && !(v >= 0.1 && v <= WEIGHT_MAX);
   mark('dl-weight_lb', bad);
-  if (bad) return complain('Check that weight, in pounds.');
-  change('weight_lb', v == null ? null : Math.round(v * 10) / 10);
+  if (bad) return complain('Check that weight, in ' + unit() + '.');
+  change('weight_lb', v);
 }
 
 function wire() {
   const view = $('v-daily');
   view.addEventListener('click', e => {
     if (e.target.closest('#dl-back')) { TD_TABS_GO('train'); return; }
+    const wu = e.target.closest('[data-wu]');
+    if (wu) { pickUnit(wu.dataset.wu); return; }
     const wk = e.target.closest('[data-wk]'), day = e.target.closest('[data-day]'), feel = e.target.closest('[data-feel]');
     if (wk) { const t = addDays(D.day, +wk.dataset.wk), today = isoToday(); openDay(t > today ? today : t); }
     else if (day) openDay(day.dataset.day);
@@ -414,6 +453,8 @@ function wire() {
     const r = rowFor(D.day), id = e.target.id;
     if (id === 'dl-hr' && /[.,]/.test(e.target.value) && r.sleep_min != null) {
       $('dl-hr').value = Math.floor(r.sleep_min / 60); $('dl-min').value = r.sleep_min % 60;
+    } else if (id === 'dl-weight_lb') {
+      if (/[.,]/.test(e.target.value)) showWeight(r.weight_lb);
     } else if (id !== 'dl-hr' && id !== 'dl-min' && /[.,]/.test(e.target.value) && r[id.slice(3)] != null) e.target.value = r[id.slice(3)];
   });
   view.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input')) e.target.blur(); });
@@ -463,7 +504,7 @@ function wrap(name, fn) {
 }
 
 function hook() {
-  wrap('toAppUser', (orig, a) => Object.assign(orig.apply(null, a), { dailyLog: a[0].daily_log }));
+  wrap('toAppUser', (orig, a) => Object.assign(orig.apply(null, a), { dailyLog: a[0].daily_log, weightUnit: a[0].weight_unit || '' }));
   wrap('showAthleteHeader', (orig, a) => { const r = orig.apply(null, a); syncTab(); return r; });
   wrap('applyRoute', (orig, a) => {
     if (a[0] !== 'daily') { $('v-daily').classList.remove('active'); return orig.apply(null, a); }
