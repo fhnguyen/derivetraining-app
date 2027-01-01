@@ -4,7 +4,7 @@
    An add-on. Load it AFTER athlete-tabs.js, with the others just
    above </body>:
 
-       <script src="td-daily.js?v=5"></script>
+       <script src="td-daily.js?v=6"></script>
 
    Needs daily-log-setup.sql run once in Supabase first.
 
@@ -38,6 +38,7 @@ if (typeof S === 'undefined' || typeof applyRoute !== 'function' || !document.qu
   return;
 }
 
+const BUILD = '6';                    // shown at the bottom of the Daily tab
 const BOOT_HASH = location.hash;     // before the main script rewrites it
 
 /* ── Styles ─────────────────────────────────────────────────── */
@@ -101,6 +102,9 @@ const CSS = `
 .dl-go svg { width:20px; height:20px; flex-shrink:0; color:var(--gold-ink); }
 .dl-go-t { flex:1; min-width:0; font-size:13.5px; font-weight:700; line-height:1.4; }
 .dl-go-c { flex-shrink:0; font-size:18px; line-height:1; color:var(--ink-3); }
+.dl-foot { padding:8px 4px 0; text-align:center; font-size:12px; line-height:1.5; color:var(--ink-3); overflow-wrap:anywhere; }
+.dl-foot b { display:block; font-weight:700; color:var(--ink-2); }
+.dl-foot.err b { color:var(--magenta); }
 .dl-unit { display:flex; align-self:flex-end; flex-shrink:0; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
 .dl-unit button { width:52px; height:54px; border:0; background:var(--paper); cursor:pointer; font-family:var(--sans); font-size:13px; font-weight:800; color:var(--ink-3); }
 .dl-unit button + button { border-left:1px solid var(--line); }
@@ -158,6 +162,22 @@ function status(text, cls) {
   if (cls === 'ok') D.fade = setTimeout(() => el.classList.add('gone'), 2200);
 }
 
+// The line at the bottom: where entries are, which account, which version.
+function foot(text, bad) {
+  const el = $('dl-foot');
+  if (!el) return;
+  el.classList.toggle('err', !!bad);
+  el.firstChild.textContent = text;
+  el.lastChild.textContent = ((me() && me().email) || '') + ' · Daily v' + BUILD;
+}
+// A phone can freeze a request that then never answers. Give up on it, so the
+// next one isn't left waiting behind it for good.
+function within(ms, promise) {
+  let t;
+  return Promise.race([promise, new Promise((_, no) => { t = setTimeout(() => no(new Error('No answer. Check your connection')), ms); })])
+    .finally(() => clearTimeout(t));
+}
+
 /* ── Saving ─────────────────────────────────────────────────── */
 async function save() {
   clearTimeout(D.timer);
@@ -171,8 +191,8 @@ async function save() {
   for (const day of days) {
     let res;
     try {
-      res = await client.from('td_daily_logs')
-        .upsert(Object.assign({ athlete_id: uid, day }, todo[day]), { onConflict: 'athlete_id,day' }).select().single();
+      res = await within(15000, client.from('td_daily_logs')
+        .upsert(Object.assign({ athlete_id: uid, day }, todo[day]), { onConflict: 'athlete_id,day' }).select().single());
     } catch (e) { res = { error: e }; }
     if (D.uid !== uid) { D.saving = false; return; }          // signed out meanwhile
     if (res.error) { failed = res.error; continue; }
@@ -191,6 +211,7 @@ async function save() {
     console.warn('Daily log:', failed.message);
     if (failed.code === '42501') { await refreshSwitch(true); if (!on()) return; }
     status('Not saved yet. It’s kept on this phone and will try again.', 'err');
+    foot('Not saved yet: ' + failed.message, true);
   } else if (!Object.keys(pending()).length && !badBox()) {
     status('Saved ✓', 'ok');
   }
@@ -204,25 +225,34 @@ async function save() {
    land on top of a newer one. */
 async function toSheet() {
   const client = sb(), uid = D.uid;
-  if (!client || !uid || !on() || !me().scriptUrl) return;
+  if (!client || !uid || !on()) return;
+  if (!me().scriptUrl) { foot('Saved in the app. This account has no spreadsheet script set up.', true); return; }
   if (D.sheetBusy) { D.sheetAgain = true; return; }
   D.sheetBusy = true;
   try {
-    const { data, error } = await client.from('td_daily_logs').select('*')
-      .eq('athlete_id', uid).is('synced_at', null).order('day', { ascending: false }).limit(60);
-    if (error || !data || !data.length || D.uid !== uid) return;
-    const r = await sheetCall('dailyLog', { rows: data.map(x => ({
-      day: x.day, sleepMin: x.sleep_min, sleepFeel: x.sleep_feel, carbs: x.carbs_g, protein: x.protein_g, fat: x.fat_g, weight: x.weight_lb })) });
+    const { data, error } = await within(15000, client.from('td_daily_logs').select('*')
+      .eq('athlete_id', uid).is('synced_at', null).order('day', { ascending: false }).limit(60));
+    if (D.uid !== uid) return;
+    if (error) { foot('Couldn’t check the spreadsheet: ' + error.message, true); return; }
+    if (!data.length) { foot('Everything saved is in the spreadsheet ✓'); return; }
+    foot('Sending to the spreadsheet…');
+    const r = await within(40000, sheetCall('dailyLog', { rows: data.map(x => ({
+      day: x.day, sleepMin: x.sleep_min, sleepFeel: x.sleep_feel, carbs: x.carbs_g, protein: x.protein_g, fat: x.fat_g, weight: x.weight_lb })) }));
     // The server calls a garbled reply "ok", so look for the script's own answer.
-    if (!r || !r.ok || r.action !== 'dailyLog') { console.warn('Daily log: not in the sheet yet —', r && (r.error || r.note)); return; }
+    if (!r || !r.ok || r.action !== 'dailyLog') {
+      foot('Saved, but not in the spreadsheet yet: ' + ((r && (r.error || r.note)) || 'no answer'), true);
+      console.warn('Daily log: not in the sheet yet —', r && (r.error || r.note)); return; }
+    let old = false;
     for (const x of data) {
       // A sheet whose script is from before weight: keep the day waiting until it's updated.
-      if (x.weight_lb != null && !r.weight) { console.warn('Daily log: update Code.gs in this sheet to add weight'); continue; }
+      if (x.weight_lb != null && !r.weight) { old = true; console.warn('Daily log: update Code.gs in this sheet to add weight'); continue; }
       // Only if it hasn't changed since it was sent.
       await client.from('td_daily_logs').update({ synced_at: new Date().toISOString() })
         .eq('athlete_id', uid).eq('day', x.day).eq('updated_at', x.updated_at);
     }
-  } catch (e) { console.warn('Daily log: sheet copy failed —', e.message); }
+    if (old) foot('Saved. The spreadsheet’s script needs updating to take weight.', true);
+    else foot('In the spreadsheet ✓ ' + new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }));
+  } catch (e) { console.warn('Daily log: sheet copy failed —', e.message); foot('Saved, but not in the spreadsheet yet: ' + e.message, true); }
   finally {
     D.sheetBusy = false;
     if (D.sheetAgain) { D.sheetAgain = false; toSheet(); }
@@ -283,6 +313,7 @@ function inject() {
             '<div class="dl-unit" role="group" aria-label="Weight units"><button type="button" data-wu="lb">lb</button><button type="button" data-wu="kg">kg</button></div></div></div>' +
         '<div class="dl-card food"><div class="dl-t">Macros</div><div class="dl-h">Total for the day.</div>' +
           '<div class="dl-row">' + MACROS.map(m => box('dl-' + m[0], 'g', m[1])).join('') + '</div></div>' +
+        '<div class="dl-foot" id="dl-foot"><b></b><span></span></div>' +
         '<div class="dl-st" id="dl-st" role="status"></div>' +
       '</div></div>');
 
@@ -520,6 +551,7 @@ function hook() {
     const from = D.goto; D.goto = null;
     $('dl-back').hidden = !from;
     openDay(from || isoToday());
+    foot(''); save().then(toSheet);               // and send anything still waiting
   });
   wrap('renderDayContent', (orig, a) => {
     const r = orig.apply(null, a);
