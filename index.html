@@ -1357,7 +1357,7 @@ async function doLogin() {
   const me = await loadMyProfile();
   if (!me) {
     errEl.textContent = 'Signed in, but no profile was found. Contact your coach.';
-    await SB.auth.signOut();
+    await SB.auth.signOut({ scope: 'local' });
     return;
   }
   S.user = me;
@@ -1423,7 +1423,7 @@ async function saveNewPassword() {
 
 async function doLogout() {
   clearProgramCache();
-  await SB.auth.signOut();
+  await SB.auth.signOut({ scope: 'local' });
   Object.assign(S, { user:null, dayMap:{}, viewMonth:new Date(), selDate:null, feel:null, secResults:{} });
   stopClientChangePoll();
   document.getElementById('cal-body').innerHTML = '<div class="sbox"><div class="spinner"></div><p>Loading program…</p></div>';
@@ -1460,7 +1460,7 @@ async function doAdminLogin() {
   const me = await loadMyProfile();
   if (!me || me.role !== 'coach') {
     err.textContent = 'That account is not a coach account.';
-    await SB.auth.signOut();
+    await SB.auth.signOut({ scope: 'local' });
     return;
   }
   S.user = me;
@@ -1474,7 +1474,7 @@ document.getElementById('m-al-pass').addEventListener('keydown', e => { if(e.key
 
 async function doAdminLogout() {
   closeAthleteDetail();   // also stops checking that athlete's sheet
-  await SB.auth.signOut();
+  await SB.auth.signOut({ scope: 'local' });
   S.user = null;
   history.pushState({ route:'login' }, '', '#login');
   showScreen('s-login');
