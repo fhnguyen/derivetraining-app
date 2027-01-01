@@ -1,10 +1,10 @@
 /* ═══════════════════════════════════════════════════════════════
-   TRAINDERIVE — Daily log (sleep + macros)
+   TRAINDERIVE — Daily log (sleep, weight + macros)
    ───────────────────────────────────────────────────────────────
    An add-on. Load it AFTER athlete-tabs.js, with the others just
    above </body>:
 
-       <script src="td-daily.js?v=1"></script>
+       <script src="td-daily.js?v=3"></script>
 
    Needs daily-log-setup.sql run once in Supabase first.
 
@@ -15,8 +15,11 @@
 
    Athlete (only when it's on)
    • A Daily tab in the bottom bar. Pick a day, then: total sleep, how
-     the sleep felt (1–5), and grams of carbs, protein and fat. All
+     the sleep felt (1–5), body weight in lb, and grams of carbs, protein and fat. All
      optional. Saves as they type; past days can be filled in or fixed.
+
+   • Each day in Train has a button at the top that opens that day's log,
+     and shows what's in it. "Workout" on the log goes back.
 
    Where it goes
    • Every keystroke is kept on the phone first, then saved to Supabase,
@@ -37,7 +40,7 @@ const BOOT_HASH = location.hash;     // before the main script rewrites it
 /* ── Styles ─────────────────────────────────────────────────── */
 const CSS = `
 #v-daily .hero { padding:14px 0 12px; }
-#v-daily .day-hd { display:block; margin:0 0 10px; }
+#v-daily .day-hd { margin:0 0 10px; }
 #v-daily .day-title { font-size:clamp(28px, 8.4vw, 38px); line-height:1; padding-top:3px; white-space:nowrap; }
 #v-daily .wn-day { font:inherit; cursor:pointer; }
 #v-daily .wn-day:disabled { cursor:default; opacity:.45; }
@@ -48,6 +51,7 @@ const CSS = `
 .dl-card { position:relative; overflow:hidden; background:var(--paper); border:1px solid var(--line); border-radius:4px; padding:20px 16px 18px; margin-bottom:10px; }
 .dl-card::before { content:''; position:absolute; top:0; left:0; right:0; height:4px; background:var(--dl, var(--blue)); }
 .dl-card.food { --dl:var(--gold); }
+.dl-card.weight { --dl:var(--orange); }
 .dl-t { font-family:var(--display); font-weight:400; font-size:25px; line-height:1; color:var(--ink); }
 .dl-h { font-size:12.5px; line-height:1.45; color:var(--ink-3); margin-top:4px; }
 .dl-sub { margin-top:20px; font-weight:700; font-size:14.5px; color:var(--ink); }
@@ -84,6 +88,16 @@ const CSS = `
 .dl-st:empty, .dl-st.gone { opacity:0; }
 .dl-st.ok { color:var(--blue); }
 .dl-st.err { color:var(--magenta); border-color:var(--magenta); }
+#v-daily .day-hd { display:flex; flex-direction:row; align-items:center; justify-content:space-between; gap:10px; }
+#dl-back { flex-shrink:0; }
+#dl-back[hidden] { display:none; }
+.dl-go {
+  display:flex; align-items:center; gap:10px; width:100%; margin-bottom:10px; padding:10px 12px; cursor:pointer; text-align:left;
+  font:inherit; color:var(--ink); background:var(--paper); border:1px solid var(--line); border-left:4px solid var(--gold); border-radius:4px;
+}
+.dl-go svg { width:20px; height:20px; flex-shrink:0; color:var(--gold-ink); }
+.dl-go-t { flex:1; min-width:0; font-size:13.5px; font-weight:700; line-height:1.4; }
+.dl-go-c { flex-shrink:0; font-size:18px; line-height:1; color:var(--ink-3); }
 #m-daily-row { border-bottom:1px solid var(--line); margin:4px 0 14px; }
 #m-daily-row[hidden] { display:none; }
 #m-daily-row .toggle { flex-shrink:0; }
@@ -99,9 +113,11 @@ const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d
 const weekOf = iso => addDays(iso, -new Date(iso + 'T12:00:00').getDay());       // its Sunday
 const showing = () => { const v = $('v-daily'); return !!(v && v.classList.contains('active')); };
 
-const FIELDS = ['sleep_min', 'sleep_feel', 'carbs_g', 'protein_g', 'fat_g'];
+const FIELDS = ['sleep_min', 'sleep_feel', 'carbs_g', 'protein_g', 'fat_g', 'weight_lb'];
 const MACROS = [['carbs_g', 'Carbs'], ['protein_g', 'Protein'], ['fat_g', 'Fat']];
-const MACRO_MAX = 2000;
+const MACRO_MAX = 2000, WEIGHT_MAX = 1500;
+const MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M20 14.2A8.3 8.3 0 1 1 9.8 4a6.6 6.6 0 0 0 10.2 10.2z"/></svg>';
 
 const D = { uid: null, day: null, rows: {}, loaded: {}, saving: false, again: false, timer: null, sheetBusy: false, sheetAgain: false, sheetTimer: null, checked: 0 };
 
@@ -189,10 +205,12 @@ async function toSheet() {
       .eq('athlete_id', uid).is('synced_at', null).order('day', { ascending: false }).limit(60);
     if (error || !data || !data.length || D.uid !== uid) return;
     const r = await sheetCall('dailyLog', { rows: data.map(x => ({
-      day: x.day, sleepMin: x.sleep_min, sleepFeel: x.sleep_feel, carbs: x.carbs_g, protein: x.protein_g, fat: x.fat_g })) });
+      day: x.day, sleepMin: x.sleep_min, sleepFeel: x.sleep_feel, carbs: x.carbs_g, protein: x.protein_g, fat: x.fat_g, weight: x.weight_lb })) });
     // The server calls a garbled reply "ok", so look for the script's own answer.
     if (!r || !r.ok || r.action !== 'dailyLog') { console.warn('Daily log: not in the sheet yet —', r && (r.error || r.note)); return; }
     for (const x of data) {
+      // A sheet whose script is from before weight: keep the day waiting until it's updated.
+      if (x.weight_lb != null && !r.weight) { console.warn('Daily log: update Code.gs in this sheet to add weight'); continue; }
       // Only if it hasn't changed since it was sent.
       await client.from('td_daily_logs').update({ synced_at: new Date().toISOString() })
         .eq('athlete_id', uid).eq('day', x.day).eq('updated_at', x.updated_at);
@@ -213,7 +231,7 @@ async function loadWeek(sun) {
   if (D.uid !== uid) return;
   if (error) {
     console.warn('Daily log:', error.message);
-    if (weekOf(D.day) === sun) status('Couldn’t load what you logged before. You can still add to it.', 'err');
+    if (D.day && weekOf(D.day) === sun) status('Couldn’t load what you logged before. You can still add to it.', 'err');
     return;
   }
   (data || []).forEach(r => {
@@ -221,7 +239,8 @@ async function loadWeek(sun) {
     if (!have || new Date(have.updated_at) <= new Date(r.updated_at)) D.rows[r.day] = r;
   });
   D.loaded[sun] = true;
-  if (weekOf(D.day) !== sun) return;
+  renderGo();
+  if (!D.day || weekOf(D.day) !== sun) return;
   renderWeek();
   // Never redraw a box that's being typed in.
   if (!$('v-daily').contains(document.activeElement) || !document.activeElement.matches('input')) fill();
@@ -240,7 +259,8 @@ function inject() {
   document.querySelector('#s-app .app-main').insertAdjacentHTML('beforeend',
     '<div id="v-daily" class="view">' +
       '<section class="hero"><div class="hero-photo" aria-hidden="true"></div><div class="hero-in">' +
-        '<div class="day-hd"><div class="day-title" id="dl-title"></div></div>' +
+        '<div class="day-hd"><div class="day-title" id="dl-title"></div>' +
+          '<button type="button" class="btn-sm" id="dl-back" hidden>&#8592; Workout</button></div>' +
         '<div class="week-nav" id="dl-week"></div>' +
       '</div></section>' +
       '<div class="tb-col">' +
@@ -251,6 +271,8 @@ function inject() {
           '<div class="dl-feel" id="dl-feel" role="group" aria-labelledby="dl-feel-q">' +
             [1, 2, 3, 4, 5].map(n => '<button type="button" data-feel="' + n + '" aria-pressed="false">' + n + '</button>').join('') + '</div>' +
           '<div class="dl-ends"><span>Rough</span><span>Great</span></div></div>' +
+        '<div class="dl-card weight"><div class="dl-t">Body weight</div><div class="dl-h">Optional. First thing in the morning is easiest to compare.</div>' +
+          '<div class="dl-row">' + box('dl-weight_lb', 'lb', 'Weight') + '</div></div>' +
         '<div class="dl-card food"><div class="dl-t">Macros</div><div class="dl-h">Total for the day.</div>' +
           '<div class="dl-row">' + MACROS.map(m => box('dl-' + m[0], 'g', m[1])).join('') + '</div></div>' +
         '<div class="dl-st" id="dl-st" role="status"></div>' +
@@ -258,12 +280,36 @@ function inject() {
 
   const tab = document.createElement('button');
   tab.className = 'tab'; tab.id = 'tab-daily'; tab.dataset.tab = 'daily'; tab.type = 'button'; tab.hidden = true;
-  tab.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M20 14.2A8.3 8.3 0 1 1 9.8 4a6.6 6.6 0 0 0 10.2 10.2z"/></svg><span class="tab-lbl">Daily</span>';
+  tab.innerHTML = MOON + '<span class="tab-lbl">Daily</span>';
   document.querySelector('#s-app .tabbar-in').insertBefore(tab, $('tab-train').nextSibling);
 }
 
+/* ── The button on each day in Train ────────────────────────── */
+function summary(r) {
+  const bits = [];
+  if (r.sleep_min != null) bits.push(Math.floor(r.sleep_min / 60) + 'h' + (r.sleep_min % 60 ? ' ' + r.sleep_min % 60 + 'm' : '') + ' sleep');
+  if (r.sleep_feel != null) bits.push('felt ' + r.sleep_feel + '/5');
+  MACROS.forEach(m => { if (r[m[0]] != null) bits.push(r[m[0]] + m[1].charAt(0)); });
+  if (r.weight_lb != null) bits.push('weight ✓');          // not the number: this shows on the workout page
+  return bits.join(' · ');
+}
+function renderGo() {
+  const host = $('d-content'), iso = S.selDate;
+  if (!host) return;
+  let b = $('dl-go');
+  if (!on() || !iso || iso > isoToday()) { if (b) b.remove(); return; }
+  if (!b) {
+    b = document.createElement('button');
+    b.type = 'button'; b.id = 'dl-go'; b.className = 'dl-go';
+    b.innerHTML = MOON + '<span class="dl-go-t"></span><span class="dl-go-c" aria-hidden="true">&#8250;</span>';
+    b.addEventListener('click', () => { D.goto = S.selDate; TD_TABS_GO('daily'); });
+  }
+  if (host.firstChild !== b) host.prepend(b);
+  b.querySelector('.dl-go-t').textContent = summary(rowFor(iso)) || 'Log sleep, weight + macros';
+}
+
 function renderWeek() {
+  renderGo();
   if (!D.day) return;
   const today = isoToday(), sun = weekOf(D.day);
   let h = '<button type="button" class="wn-arr" data-wk="-7" aria-label="Previous week">&#8592;</button><div class="wn-days">';
@@ -289,6 +335,7 @@ function fill() {
   $('dl-hr').value  = r.sleep_min == null ? '' : Math.floor(r.sleep_min / 60);
   $('dl-min').value = r.sleep_min == null ? '' : r.sleep_min % 60;
   MACROS.forEach(m => { $('dl-' + m[0]).value = r[m[0]] == null ? '' : r[m[0]]; });
+  $('dl-weight_lb').value = r.weight_lb == null ? '' : r.weight_lb;
   showFeel(r.sleep_feel);
   document.querySelectorAll('#v-daily .dl-box.bad').forEach(b => b.classList.remove('bad'));
 }
@@ -335,9 +382,17 @@ function readMacro(f) {
   change(f, v == null ? null : Math.round(v));
 }
 
+function readWeight() {
+  const v = num('dl-weight_lb'), bad = v != null && !(v >= 0.1 && v <= WEIGHT_MAX);
+  mark('dl-weight_lb', bad);
+  if (bad) return complain('Check that weight, in pounds.');
+  change('weight_lb', v == null ? null : Math.round(v * 10) / 10);
+}
+
 function wire() {
   const view = $('v-daily');
   view.addEventListener('click', e => {
+    if (e.target.closest('#dl-back')) { TD_TABS_GO('train'); return; }
     const wk = e.target.closest('[data-wk]'), day = e.target.closest('[data-day]'), feel = e.target.closest('[data-feel]');
     if (wk) { const t = addDays(D.day, +wk.dataset.wk), today = isoToday(); openDay(t > today ? today : t); }
     else if (day) openDay(day.dataset.day);
@@ -349,10 +404,11 @@ function wire() {
   view.addEventListener('input', e => {
     const id = e.target.id;
     if (id === 'dl-hr' || id === 'dl-min') readSleep();
+    else if (id === 'dl-weight_lb') readWeight();
     else if (id.indexOf('dl-') === 0) readMacro(id.slice(3));
   });
   view.addEventListener('focusin', e => { if (e.target.matches('input')) e.target.select(); });
-  // "7.5" in the hours box becomes 7 and 30; grams round to whole numbers.
+  // "7.5" in the hours box becomes 7 and 30; grams round to whole numbers, weight to a tenth.
   view.addEventListener('focusout', e => {
     if (!e.target.matches('input') || e.target.closest('.dl-box').classList.contains('bad')) return;
     const r = rowFor(D.day), id = e.target.id;
@@ -362,12 +418,12 @@ function wire() {
   });
   view.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input')) e.target.blur(); });
 
-  document.addEventListener('td:tabreselect', e => { if (e.detail === 'daily' && D.day) openDay(isoToday()); });
+  document.addEventListener('td:tabreselect', e => { if (e.detail === 'daily' && D.day) { $('dl-back').hidden = true; openDay(isoToday()); } });
   document.addEventListener('visibilitychange', () => {
     if (!D.uid) return;
     if (document.visibilityState === 'hidden') { if (Object.keys(pending()).length) save(); return; }
     refreshSwitch();
-    if (on()) { save(); D.loaded = {}; if (showing()) { if (newDay()) openDay(isoToday()); else loadWeek(weekOf(D.day)); } }
+    if (on()) { save(); D.loaded = {}; if (showing()) { if (newDay() && $('dl-back').hidden) openDay(isoToday()); else loadWeek(weekOf(D.day)); } else if (S.selDate) loadWeek(weekOf(S.selDate)); }
   });
   window.addEventListener('online', () => { if (on()) save(); });
 }
@@ -381,9 +437,10 @@ function syncTab() {
     if (on()) { save(); D.sheetTimer = setTimeout(toSheet, 4000); }    // anything left from last time
   }
   $('tab-daily').hidden = !on();
+  renderGo();
   if (!on() && showing()) TD_TABS_GO('train');
 }
-const TD_TABS_GO = t => { if (window.TD_TABS && window.TD_TABS.go) window.TD_TABS.go(t); else navTo('cal'); };
+const TD_TABS_GO = t => { if (window.TD_TABS && window.TD_TABS.go) window.TD_TABS.go(t); else navTo(t === 'daily' ? 'daily' : 'cal'); };
 
 // The coach may flip the switch while the app is open.
 async function refreshSwitch(force) {
@@ -416,7 +473,16 @@ function hook() {
     showScreen('s-app');
     document.querySelectorAll('#s-app .view').forEach(v => v.classList.toggle('active', v.id === 'v-daily'));
     document.querySelectorAll('#s-app .tabbar .tab').forEach(t => t.classList.toggle('active', t.dataset.tab === 'daily'));
-    openDay(D.day && !newDay() ? D.day : isoToday());
+    // From a day in Train: that day. From the bottom bar: today.
+    const from = D.goto; D.goto = null;
+    $('dl-back').hidden = !from;
+    openDay(from || isoToday());
+  });
+  wrap('renderDayContent', (orig, a) => {
+    const r = orig.apply(null, a);
+    renderGo();
+    if (on() && S.selDate && !D.loaded[weekOf(S.selDate)]) loadWeek(weekOf(S.selDate));
+    return r;
   });
   wrap('doLogout', async (orig, a) => {
     if (on() && Object.keys(pending()).length) await Promise.race([save(), new Promise(r => setTimeout(r, 2500))]);
@@ -433,7 +499,7 @@ function hook() {
     '<div class="setting-row" id="m-daily-row"><div><div class="setting-label">Daily log tab</div>' +
     '<div class="setting-desc" id="m-daily-desc"></div></div>' +
     '<label class="toggle"><input type="checkbox" id="m-daily" aria-label="Daily log tab"><span class="toggle-slider"></span></label></div>');
-  const DESC = 'Lets this athlete log sleep and macros each day.';
+  const DESC = 'Lets this athlete log sleep, weight and macros each day.';
   const showRow = () => { $('m-daily-row').hidden = role.value !== 'athlete'; };
   role.addEventListener('change', showRow);
 
